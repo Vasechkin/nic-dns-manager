@@ -1,0 +1,1 @@
+"""NIC.RU DNS management."""
