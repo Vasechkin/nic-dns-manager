@@ -79,6 +79,38 @@ def test_pending_blocks_write(tmp_path, api):
     api.commit.assert_not_called()
 
 
+def test_pending_records_are_not_published_snapshots(tmp_path, api):
+    api.zones.return_value[0].has_changes = True
+    with pytest.raises(ValueError, match='pending'):
+        cli.run(arguments(tmp_path, ['records']))
+    api.records.assert_not_called()
+
+
+def test_read_revision_json_does_not_restore_zone(tmp_path, api, capsys):
+    api.get_revision.return_value = ('$ORIGIN example.com.\n$TTL 300\n'
+        '@ IN SOA ns.example.com. hostmaster.example.com. (1 3600 600 86400 300)\n'
+        '@ IN NS ns.example.com.\nwww IN A 192.0.2.1\n')
+    cli.run(arguments(tmp_path, ['revision', '7', '--json']))
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['revision'] == 7
+    assert any(row['type'] == 'A' and row['rdata'] == '192.0.2.1' for row in payload['records'])
+    api.get_revision.assert_called_once_with(7)
+    api.set_revision.assert_not_called()
+    api.commit.assert_not_called()
+
+
+def test_nic_long_txt_export_preserves_all_bytes():
+    value = 'x' * 400
+    zonefile = ('$ORIGIN example.com.\n$TTL 300\n'
+               '@ IN SOA ns.example.com. admin.example.com. (1 3600 600 86400 300)\n'
+               '@ IN NS ns.example.com.\nkey IN TXT "' + value + '"\n')
+    rows = cli.parse_revision(zonefile, 'example.com')
+    record = next(row for row in rows if row['type'] == 'TXT')
+    parsed = cli.dns.rdata.from_text('IN', 'TXT', record['rdata'])
+    assert b''.join(parsed.strings) == value.encode()
+    assert all(len(part) <= 255 for part in parsed.strings)
+
+
 def test_delete_preview_and_missing_id(tmp_path, api, capsys):
     cli.run(arguments(tmp_path, ['delete', '123', '--dry-run']))
     assert json.loads(capsys.readouterr().out)['id'] == 123

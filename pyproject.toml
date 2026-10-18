@@ -9,7 +9,7 @@ description = "NIC.RU DNS management CLI powered by nic-api"
 readme = "README.md"
 license = "GPL-3.0-only"
 requires-python = ">=3.9"
-dependencies = ["nic-api==1.1.0"]
+dependencies = ["nic-api==1.1.0", "dnspython>=2.6,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9"]

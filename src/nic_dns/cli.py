@@ -5,9 +5,12 @@ import ipaddress
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
+import dns.zone
+import dns.tokenizer
 
 from nic_api import DnsApi, models
 
@@ -94,6 +97,25 @@ def serialize(value):
     return value
 
 
+def parse_revision(zonefile, origin):
+    def split_long_string(match):
+        token = dns.tokenizer.Tokenizer(match.group()).get().unescape_to_bytes()
+        if len(token.value) <= 255:
+            return match.group()
+        return ' '.join('"' + ''.join(f'\\{byte:03d}' for byte in token.value[offset:offset + 255]) + '"'
+                        for offset in range(0, len(token.value), 255))
+    lines = []
+    for line in zonefile.splitlines():
+        if re.search(r'\sTXT\s', line, re.I):
+            line = re.sub(r'"(?:\\.|[^"\\])*"', split_long_string, line)
+        lines.append(line)
+    zone = dns.zone.from_text('\n'.join(lines) + '\n', origin=origin, relativize=False)
+    return [dict(name=name.to_text().lower(), type=dns.rdatatype.to_text(rdataset.rdtype),
+                 ttl=rdataset.ttl, rdata=record.to_text())
+            for name, node in zone.nodes.items() for rdataset in node.rdatasets
+            for record in rdataset]
+
+
 def parser():
     p = argparse.ArgumentParser(description="NIC.RU DNS CLI; changes require commit")
     p.add_argument("--state-dir", type=Path, default=Path.home() / ".config/nic-dns-manager")
@@ -110,6 +132,9 @@ def parser():
     records = sub.add_parser("records")
     records.add_argument("--name")
     records.add_argument("--type", choices=list(FIELDS) + ["SOA"])
+    revision = sub.add_parser("revision", help="Read a historical zone revision without restoring it")
+    revision.add_argument("number", type=int)
+    revision.add_argument("--json", action="store_true", help="Parse the zone file into canonical records")
     add = sub.add_parser("add")
     add.add_argument("type", choices=FIELDS)
     add.add_argument("name")
@@ -147,7 +172,7 @@ def run(args):
         record = make_record(args.type, args.name, args.ttl, args.field)
     if args.command == "delete" and args.id <= 0:
         raise UserError("Record ID must be positive")
-    zone_commands = {"status", "records", "add", "delete", "commit", "rollback", "zonefile", "revisions"}
+    zone_commands = {"status", "records", "add", "delete", "commit", "rollback", "zonefile", "revisions", "revision"}
     if args.command in zone_commands and (not args.service or not args.zone):
         raise UserError("Specify --service and --zone (or NIC_SERVICE / NIC_ZONE)")
     if args.command == "add" and args.dry_run:
@@ -188,11 +213,28 @@ def run(args):
             if result is None:
                 raise UserError("Zone not found in service")
         else:
+            if command == "records":
+                zone = next((z for z in api.zones() if z.name == api.default_zone), None)
+                if zone is None or zone.has_changes:
+                    raise UserError("Published records unavailable: zone missing or has pending changes")
             result = getattr(api, "list_revisions" if command == "revisions" else command)()
         if command == "records":
             result = [r for r in result if (not args.name or r.name == encode_name(args.name))
                       and (not args.type or r.record_type == args.type)]
+            zone = next((z for z in api.zones() if z.name == api.default_zone), None)
+            if zone is None or zone.has_changes:
+                raise UserError("Zone changed during collection; snapshot rejected")
         print(json.dumps(serialize(result), ensure_ascii=False, indent=2))
+    elif command == "revision":
+        if args.number <= 0:
+            raise UserError("Revision number must be positive")
+        zonefile = api.get_revision(args.number)
+        if args.json:
+            records = parse_revision(zonefile, api.default_zone)
+            print(json.dumps(dict(zone=api.default_zone, revision=args.number, records=records),
+                             ensure_ascii=False, indent=2))
+        else:
+            print(zonefile, end="")
     elif command == "zonefile":
         print(api.zonefile(), end="")
     elif command in ("commit", "rollback"):
