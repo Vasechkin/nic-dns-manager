@@ -1,4 +1,4 @@
-"""CLI with explicit zone commits and private credential storage."""
+"""Командная строка с явным применением изменений зоны и закрытым хранением учётных данных."""
 import argparse
 import getpass
 import ipaddress
@@ -25,7 +25,7 @@ FIELDS = {
 
 
 class UserError(ValueError):
-    """A locally generated diagnostic safe to show to the operator."""
+    """Локальная диагностика, которую можно показать оператору."""
 
 
 def private_write(path, value):
@@ -192,7 +192,7 @@ def run(args):
                  offline=getattr(args, "offline", 3600))
     api.default_service = args.service
     api.default_zone = encode_name(args.zone) if args.zone else None
-    # nic-api exposes no timeout option; bound every request on its OAuth session.
+    # В nic-api нет параметра тайм-аута; ограничиваем каждый запрос OAuth-сессии.
     original_request = api._session.request
     def bounded_request(*positional, **kwargs):
         kwargs.setdefault("timeout", (10, 60))
@@ -270,7 +270,7 @@ def main():
         print("Cancelled", file=sys.stderr)
         return 130
     except Exception as error:
-        # Upstream exceptions may contain request/response bodies with credentials.
+        # Исключения библиотеки могут содержать тела запросов и ответов с учётными данными.
         if isinstance(error, UserError):
             print("Error: " + str(error), file=sys.stderr)
         else:
